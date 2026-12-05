@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useMemo, useRef } from "react";
+import { useState, useMemo, useRef, useEffect } from "react";
 import { Trophy, Search, ChevronLeft, ChevronRight, User, Trash2, Loader2, Maximize, Minimize } from "lucide-react";
 import Link from "next/link";
 import Image from "next/image";
@@ -82,13 +82,14 @@ export function ClassroomLeaderboard({ students, isTeacher, classroomId }: Class
     };
 
     // Keep state in sync with external escapes
-    useState(() => {
-        if (typeof document !== 'undefined') {
-            const handler = () => setIsFullscreen(!!document.fullscreenElement);
-            document.addEventListener('fullscreenchange', handler);
-            return () => document.removeEventListener('fullscreenchange', handler);
-        }
-    });
+    useEffect(() => {
+        if (typeof document === "undefined") return;
+
+        const handler = () => setIsFullscreen(!!document.fullscreenElement);
+        document.addEventListener("fullscreenchange", handler);
+
+        return () => document.removeEventListener("fullscreenchange", handler);
+    }, []);
 
     const getLeetCodeScore = (s: Student) => {
         const ps = s.leetCodeSolved || 0;
@@ -177,8 +178,8 @@ export function ClassroomLeaderboard({ students, isTeacher, classroomId }: Class
     }
 
     return (
-        <div 
-            ref={containerRef} 
+        <div
+            ref={containerRef}
             className={`w-full ${isFullscreen ? 'h-screen overflow-auto' : 'h-full'}`}
         >
             {/* Page Header */}

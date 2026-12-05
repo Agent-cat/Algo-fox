@@ -1,26 +1,22 @@
 "use client";
 
-import { useState, useEffect, useRef } from "react";
+import { useEffect, useState } from "react";
 import {
-  Shield,
   Monitor,
-  Eye,
-  Keyboard,
   ArrowRight,
   Check,
   Lock,
   X,
   Clipboard,
-  Wifi,
   AlertTriangle,
   CheckCircle2,
   XCircle,
   User,
   Loader2,
-  Globe,
-  Gauge
+  ShieldCheck,
 } from "lucide-react";
 import { startContestSession, verifyContestPassword } from "@/actions/contest";
+import { hasOtherAppTabs } from "@/components/TabPresence";
 import { toast } from "sonner";
 import { cn } from "@algofox/utils";
 
@@ -36,59 +32,41 @@ interface ContestEntryModalProps {
 type WizardStep = 1 | 2 | 3 | 4;
 type CheckStatus = "idle" | "checking" | "success" | "error";
 
-export default function ContestEntryModal({
+const STEPS: { id: WizardStep; title: string; description: string }[] = [
+  { id: 1, title: "Terms", description: "Review contest rules" },
+  { id: 2, title: "Access", description: "Verify contest entry" },
+  { id: 3, title: "System check", description: "Confirm your setup" },
+  { id: 4, title: "Start", description: "Begin securely" },
+];
+
+export default function ContestEntryModal(props: ContestEntryModalProps) {
+  if (!props.isOpen) return null;
+  return <ContestEntryModalContent {...props} />;
+}
+
+function ContestEntryModalContent({
   contestId,
   contestTitle,
   requiresPassword,
-  isOpen,
   onClose,
   onStart,
 }: ContestEntryModalProps) {
   const [step, setStep] = useState<WizardStep>(1);
   const [isLoading, setIsLoading] = useState(false);
 
-  // Step 1: Terms
-  const [termsAgreed, setTermsAgreed] = useState(false);
-
-  // Step 2: Password
   const [password, setPassword] = useState("");
-  const [infoConfirmed, setInfoConfirmed] = useState(false);
+  const [passwordError, setPasswordError] = useState<string | null>(null);
 
-  // Step 3: System Checks
   const [tabCheckStatus, setTabCheckStatus] = useState<CheckStatus>("idle");
-  const [extCheckStatus, setExtCheckStatus] = useState<CheckStatus>("idle");
   const [clipboardStatus, setClipboardStatus] = useState<"idle" | "requesting" | "granted" | "denied">("idle");
   const [sysCheckError, setSysCheckError] = useState<string | null>(null);
 
-  // System Stats removed as requested
-
-  // Step 4: Proctoring Instructions
   const [finalAgreed, setFinalAgreed] = useState(false);
 
-  // Countdown State
   const [isStarting, setIsStarting] = useState(false);
   const [countdown, setCountdown] = useState(30);
   const [finalSessionId, setFinalSessionId] = useState<string | null>(null);
 
-  useEffect(() => {
-    if (isOpen) {
-      setStep(1);
-      setTermsAgreed(false);
-      setPassword("");
-      setInfoConfirmed(false);
-      setTabCheckStatus("idle");
-      setExtCheckStatus("idle");
-      setClipboardStatus("idle");
-      setSysCheckError(null);
-      setFinalAgreed(false);
-      setIsStarting(false);
-      setCountdown(30);
-      setFinalSessionId(null);
-      setIsLoading(false);
-    }
-  }, [isOpen]);
-
-  // Handle countdown effect
   useEffect(() => {
     let timer: NodeJS.Timeout;
     if (isStarting && countdown > 0) {
@@ -97,26 +75,29 @@ export default function ContestEntryModal({
       onStart(finalSessionId);
     }
     return () => clearTimeout(timer);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [isStarting, countdown, finalSessionId]);
+  }, [isStarting, countdown, finalSessionId, onStart]);
 
   const handleVerifyPassword = async () => {
-    if (!password) {
-      toast.error("Enter the contest password");
+    if (!password.trim()) {
+      setPasswordError("Enter the contest password to continue.");
       return;
     }
     setIsLoading(true);
+    setPasswordError(null);
     try {
       const result = await verifyContestPassword(contestId, password);
       if (result.success) {
-        setInfoConfirmed(true);
         toast.success("Access granted");
         setStep(3);
       } else {
-        toast.error(result.error || "Incorrect password");
+        const message = result.error || "Incorrect password";
+        setPasswordError(message);
+        toast.error(message);
       }
     } catch {
-      toast.error("Verification failed");
+      const message = "Verification failed. Please try again.";
+      setPasswordError(message);
+      toast.error(message);
     } finally {
       setIsLoading(false);
     }
@@ -132,57 +113,58 @@ export default function ContestEntryModal({
     }
   };
 
+  const waitForExtensionTabBlock = () =>
+    new Promise<string | null>((resolve) => {
+      if (typeof window === "undefined") {
+        resolve(null);
+        return;
+      }
 
-  const runSystemChecks = async () => {
-    setSysCheckError(null);
+      let finished = false;
+      const timer = setTimeout(() => finish(null), 1200);
 
-    // 1. Extension Check
-    setExtCheckStatus("checking");
-    const extensionCheck = await new Promise<any>((resolve) => {
-      const timeout = setTimeout(() => {
-        window.removeEventListener("message", messageHandler);
-        resolve({ success: false, reason: "not_installed" });
-      }, 1500);
+      function finish(error: string | null) {
+        if (finished) return;
+        finished = true;
+        clearTimeout(timer);
+        window.removeEventListener("message", onMessage);
+        resolve(error);
+      }
 
-      const messageHandler = (event: MessageEvent) => {
+      function onMessage(event: MessageEvent) {
         if (event.source !== window) return;
-        if (event.data && event.data.type === "SAFE_EXAM_ACK" && event.data.action === "start") {
-          clearTimeout(timeout);
-          window.removeEventListener("message", messageHandler);
-          resolve({ success: true, payload: event.data.payload });
-        }
-      };
+        if (event.data?.type !== "SAFE_EXAM_ACK" || event.data.action !== "start") return;
 
-      window.addEventListener("message", messageHandler);
+        const payload = event.data.payload || {};
+        if (payload.status === "blocked" && payload.reason === "other_tabs_open") {
+          finish(`Close ${payload.count || "other"} open tab(s) before starting the contest.`);
+          return;
+        }
+        finish(null);
+      }
+
+      window.addEventListener("message", onMessage);
       window.postMessage({ type: "SAFE_EXAM_START" }, "*");
     });
 
-    if (!extensionCheck.success) {
-      setExtCheckStatus("error");
-      setSysCheckError("Safe Exam Extension is not installed or active.");
-      return;
-    }
-
-    if (extensionCheck.payload.status === "blocked") {
-      setExtCheckStatus("error");
-      if (extensionCheck.payload.reason === "other_tabs_open") {
-        setSysCheckError(`Please close ${extensionCheck.payload.count} other open tab(s) before starting.`);
-      } else if (extensionCheck.payload.reason === "other_extensions_active") {
-        setSysCheckError(`Please disable other active extensions: ${extensionCheck.payload.extensions.join(', ')}`);
-      } else {
-        setSysCheckError(`Blocked: ${extensionCheck.payload.reason}`);
-      }
-      return;
-    }
-
-    setExtCheckStatus("success");
-
-    // Wait briefly before starting the tab check
-    await new Promise((res) => setTimeout(res, 500));
-
-    // 2. Simulate Tab Check
+  const runSystemChecks = async () => {
+    setSysCheckError(null);
     setTabCheckStatus("checking");
-    await new Promise((res) => setTimeout(res, 2000));
+
+    if (await hasOtherAppTabs()) {
+      setTabCheckStatus("error");
+      setSysCheckError("Close all other Algo-fox tabs, then run the check again.");
+      return;
+    }
+
+    const extensionError = await waitForExtensionTabBlock();
+    if (extensionError) {
+      window.postMessage({ type: "SAFE_EXAM_END" }, "*");
+      setTabCheckStatus("error");
+      setSysCheckError(extensionError);
+      return;
+    }
+
     setTabCheckStatus("success");
   };
 
@@ -191,23 +173,30 @@ export default function ContestEntryModal({
     setIsLoading(true);
 
     try {
+      if (await hasOtherAppTabs()) {
+        window.postMessage({ type: "SAFE_EXAM_END" }, "*");
+        toast.error("Close all other Algo-fox tabs before starting the contest.");
+        setIsLoading(false);
+        return;
+      }
+
       const result = await startContestSession(contestId, password);
       if (!result.success) {
-        const error = (result as any).error || "Could not start session";
+        const error = (result as { error?: string }).error || "Could not start session";
         toast.error(String(error));
         setIsLoading(false);
         return;
       }
 
-      if (!(result as any).sessionId) {
+      const sessionId = (result as { sessionId?: string }).sessionId;
+      if (!sessionId) {
         toast.error("Failed to generate a valid session ID. Please try again.");
         setIsLoading(false);
         return;
       }
 
-      setFinalSessionId((result as any).sessionId);
+      setFinalSessionId(sessionId);
 
-      // Trigger Fullscreen immediately
       try {
         if (!document.fullscreenElement) {
           await document.documentElement.requestFullscreen();
@@ -216,381 +205,379 @@ export default function ContestEntryModal({
         console.warn("Fullscreen failed", err);
       }
 
-      // Enter countdown state
       setIsStarting(true);
       setIsLoading(false);
-
     } catch {
       toast.error("Failed to initialize contest");
       setIsLoading(false);
     }
   };
 
-  if (!isOpen) return null;
+  const closeModal = () => {
+    window.postMessage({ type: "SAFE_EXAM_END" }, "*");
+    onClose();
+  };
 
   return (
-    <div className="fixed inset-0 z-[9999] bg-[#24262C] text-white flex items-center justify-center p-6 overflow-hidden animate-in fade-in duration-300 font-sans">
-
-      {/* ── COUNTDOWN OVERLAY ── */}
-      {isStarting && (
-        <div className="absolute inset-0 z-50 bg-[#24262C] flex flex-col items-center justify-center animate-in fade-in zoom-in-95 duration-500">
-          <div className="text-center">
-            <h2 className="text-4xl font-bold mb-4">Environment Secured</h2>
-            <p className="text-xl text-gray-400 mb-12">Your exam will begin in...</p>
-
-            <div className="relative w-48 h-48 mx-auto flex items-center justify-center">
-              <svg className="absolute inset-0 w-full h-full transform -rotate-90">
-                <circle cx="96" cy="96" r="90" className="stroke-[#333333] fill-none" strokeWidth="8" />
-                <circle
-                  cx="96" cy="96" r="90"
-                  className="stroke-orange-500 fill-none transition-all duration-1000 ease-linear"
-                  strokeWidth="8"
-                  strokeDasharray={2 * Math.PI * 90}
-                  strokeDashoffset={(2 * Math.PI * 90) * (1 - countdown / 30)}
-                  strokeLinecap="round"
-                />
-              </svg>
-              <div className="flex flex-col items-center justify-center">
-                <span className="text-6xl font-black text-white">{countdown}</span>
-                <span className="text-sm font-medium text-gray-400 mt-1">Seconds</span>
-              </div>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* Main Centered Modal Box */}
-      <div className={cn("flex w-full max-w-[1200px] h-[85vh] min-h-[600px] max-h-[850px] bg-[#24262C] border border-[#333333] rounded-2xl shadow-2xl overflow-hidden transition-opacity duration-300", isStarting && "opacity-0 pointer-events-none")}>
-
-        {/* Left Sidebar Navigation */}
-        <div className="w-[380px] bg-[#24262C] border-r border-[#333333] flex flex-col shrink-0">
-          <div className="px-10 pt-12 pb-8 flex items-start justify-between">
-            <div>
-              <h1 className="text-2xl font-bold tracking-tight text-white mb-2">Test set up</h1>
-              <p className="text-sm text-gray-500 truncate max-w-[280px]">{contestTitle}</p>
-            </div>
-            <button
-              onClick={() => {
-                window.postMessage({ type: "SAFE_EXAM_END" }, "*");
-                onClose();
-              }}
-              className="p-2 text-gray-400 hover:text-white transition-colors rounded-full hover:bg-[#333333] -mt-2 -mr-2"
-            >
-              <X className="w-6 h-6" />
-            </button>
-          </div>
-
-          <div className="flex-1 overflow-y-auto px-6 space-y-3">
-            {[
-              { id: 1, title: "Terms and Conditions" },
-              { id: 2, title: "Password Verification" },
-              { id: 3, title: "System Checks" },
-              { id: 4, title: "Proctoring Instructions" },
-            ].map((s) => {
-              const isActive = step === s.id;
-              const isCompleted = step > s.id;
-              return (
-                <div
-                  key={s.id}
-                  className={cn(
-                    "flex items-center gap-5 py-3 px-5 rounded-xl transition-all duration-300",
-                    isActive ? "bg-[#333333]" : "opacity-80 hover:opacity-100 cursor-default"
-                  )}
-                >
-                  <div className={cn(
-                    "w-8 h-8 rounded-full flex items-center justify-center text-[13px] font-bold border-2 transition-colors shrink-0",
-                    isActive ? "border-orange-500 text-orange-500 bg-transparent" :
-                      isCompleted ? "border-transparent bg-[#333] text-gray-300" :
-                        "border-transparent bg-[#2a2a2a] text-gray-400"
-                  )}>
-                    {isCompleted ? <Check className="w-4 h-4" /> : s.id}
-                  </div>
-                  <span className={cn(
-                    "text-[15px] tracking-wide",
-                    isActive ? "text-white font-bold" : "text-gray-300 font-medium"
-                  )}>
-                    {s.title}
-                  </span>
+    <div className="fixed inset-0 z-[9999] bg-white p-3 dark:bg-[#121317] sm:p-6">
+      <div className="mx-auto flex h-full w-full max-w-5xl items-center justify-center">
+        <div className={cn(
+          "relative flex h-full max-h-[860px] min-h-[620px] w-full overflow-hidden rounded-[22px] border border-slate-200 bg-[#FCFCFA] shadow-[0_20px_70px_-30px_rgba(15,23,42,0.35)] dark:border-[#2f3138] dark:bg-[#1D1E23]",
+          isStarting && "pointer-events-none"
+        )}>
+          {isStarting && (
+            <div className="absolute inset-0 z-20 flex items-center justify-center bg-[#FCFCFA]/96 px-6 dark:bg-[#1D1E23]/96">
+              <div className="max-w-sm text-center">
+                <div className="mx-auto mb-5 flex h-14 w-14 items-center justify-center rounded-[18px] border border-emerald-200 text-emerald-600 dark:border-emerald-500/20 dark:text-emerald-400">
+                  <ShieldCheck className="h-7 w-7" />
                 </div>
-              );
-            })}
-          </div>
-        </div>
-
-        {/* Right Content Area */}
-        <div className="flex-1 flex flex-col h-full relative overflow-y-auto">
-          <div className="flex-1 max-w-3xl mx-auto w-full px-12 py-16">
-
-            {/* STEP 1: Terms and Conditions */}
-            {step === 1 && (
-              <div className="animate-in slide-in-from-right-8 duration-500">
-                <h2 className="text-3xl font-bold mb-6">Terms and Conditions</h2>
-                <p className="text-gray-300 font-medium mb-6">
-                  I understand that by agreeing to take this test or interview, I will be required to give my consent to the following:
+                <p className="text-[11px] font-semibold uppercase tracking-[0.22em] text-orange-600 dark:text-orange-400">Starting</p>
+                <h2 className="mt-3 text-3xl font-semibold tracking-tight text-slate-900 dark:text-white">Contest starts in</h2>
+                <p className="mt-3 text-sm leading-6 text-slate-600 dark:text-gray-400">
+                  Keep this window open and stay on this screen.
                 </p>
 
-                <div className="space-y-6 text-gray-400 text-sm leading-relaxed relative pl-4 border-l-2 border-[#333333]">
-                  <p>
-                    • I agree to share any personal information that may be required by the platform on behalf of the organizing institution, including but not limited to, email ID, educational qualifications, browsing and usage data, and any other data that may be required.
-                  </p>
-                  <p>
-                    • I understand that the platform does not take any responsibility and is not liable for any damage because of errors, omissions, negligence, or any inaccuracies.
-                  </p>
-                  <p>
-                    • I give explicit consent to record keystrokes and monitor active tabs. I also understand and agree that background data will also be saved automatically.
-                  </p>
-                  <p>
-                    • I understand and agree that all data collected will be used internally for reviews. This information will not be shared with a third party unless required by a court of law.
-                  </p>
-                </div>
-
-                <div className="mt-8 pt-8 border-t border-[#333333]">
-                  <button
-                    onClick={() => { setTermsAgreed(true); setStep(2); }}
-                    className="bg-orange-600 hover:bg-orange-700 text-white px-8 py-3.5 rounded-lg font-bold transition-colors shadow-lg shadow-orange-500/20"
-                  >
-                    Accept & Next
-                  </button>
+                <div className="relative mx-auto mt-10 flex h-44 w-44 items-center justify-center">
+                  <svg className="absolute inset-0 h-full w-full -rotate-90">
+                    <circle cx="88" cy="88" r="80" className="fill-none stroke-slate-200 dark:stroke-[#333842]" strokeWidth="8" />
+                    <circle
+                      cx="88"
+                      cy="88"
+                      r="80"
+                      className="fill-none stroke-orange-500 transition-all duration-1000 ease-linear"
+                      strokeWidth="8"
+                      strokeDasharray={2 * Math.PI * 80}
+                      strokeDashoffset={(2 * Math.PI * 80) * (1 - countdown / 30)}
+                      strokeLinecap="round"
+                    />
+                  </svg>
+                  <div>
+                    <div className="text-5xl font-semibold tabular-nums text-slate-900 dark:text-white">{countdown}</div>
+                    <div className="mt-1 text-[11px] font-medium uppercase tracking-[0.2em] text-slate-500 dark:text-gray-400">seconds</div>
+                  </div>
                 </div>
               </div>
-            )}
+            </div>
+          )}
 
-            {/* STEP 2: Password Verification */}
-            {step === 2 && (
-              <div className="animate-in slide-in-from-right-8 duration-500 h-full flex flex-col">
-                <div className="flex-1 flex flex-col items-center justify-center text-center">
-                  <h2 className="text-3xl font-bold mb-3">Password Verification</h2>
-                  <p className="text-gray-400 mb-8 text-base">Please provide the contest access code to proceed.</p>
+          <aside className="hidden w-[300px] shrink-0 border-r border-slate-200 p-8 dark:border-[#2f3138] lg:flex lg:flex-col">
+            <div>
+              <p className="text-[11px] font-semibold uppercase tracking-[0.22em] text-orange-600 dark:text-orange-400">Contest setup</p>
+              <h1 className="mt-4 text-[28px] font-semibold tracking-tight text-slate-900 dark:text-white">Before you start</h1>
+              <p className="mt-3 text-sm leading-6 text-slate-500 dark:text-gray-400 line-clamp-3">{contestTitle}</p>
+            </div>
 
-                  <div className="w-full max-w-xl">
-                    {requiresPassword ? (
-                      <div>
-                        <div className="relative">
-                          <Lock className="absolute left-4 top-1/2 -translate-y-1/2 w-5 h-5 text-gray-500" />
-                          <input
-                            type="password"
-                            value={password}
-                            onChange={(e) => setPassword(e.target.value)}
-                            onKeyDown={(e) => e.key === "Enter" && handleVerifyPassword()}
-                            placeholder="Enter password"
-                            autoFocus
-                            className="w-full bg-[#1D1E23] border border-[#333] rounded-xl py-4 pl-12 pr-5 text-base text-white focus:border-orange-500 focus:ring-1 focus:ring-orange-500/50 outline-none transition-all placeholder:text-gray-600 shadow-sm"
-                          />
+            <div className="mt-10 space-y-6">
+              {STEPS.map((s) => {
+                const isActive = step === s.id;
+                const isCompleted = step > s.id;
+                return (
+                  <div key={s.id} className="flex items-start gap-4">
+                    <div className={cn(
+                      "mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-[10px] border text-xs font-semibold",
+                      isActive
+                        ? "border-orange-300 text-orange-600 dark:border-orange-500/40 dark:text-orange-400"
+                        : isCompleted
+                          ? "border-emerald-300 text-emerald-600 dark:border-emerald-500/30 dark:text-emerald-400"
+                          : "border-slate-300 text-slate-400 dark:border-[#3a3d45] dark:text-gray-500"
+                    )}>
+                      {isCompleted ? <Check className="h-3.5 w-3.5" /> : s.id}
+                    </div>
+                    <div className="pt-0.5">
+                      <p className={cn("text-sm font-medium", isActive ? "text-slate-900 dark:text-white" : isCompleted ? "text-slate-700 dark:text-gray-200" : "text-slate-500 dark:text-gray-500")}>
+                        {s.title}
+                      </p>
+                      <p className="mt-1 text-xs leading-5 text-slate-500 dark:text-gray-500">{s.description}</p>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </aside>
+
+          <div className="flex min-w-0 flex-1 flex-col">
+            <div className="flex items-start justify-between gap-4 border-b border-slate-200 px-5 py-5 dark:border-[#2f3138] sm:px-8 sm:py-6">
+              <div className="min-w-0">
+                <p className="text-[11px] font-semibold uppercase tracking-[0.2em] text-slate-500 dark:text-gray-400">
+                  Step {step} / 4
+                </p>
+                <h2 className="mt-2 text-2xl font-semibold tracking-tight text-slate-900 dark:text-white sm:text-[30px]">
+                  {STEPS[step - 1].title}
+                </h2>
+                <p className="mt-2 max-w-xl text-sm leading-6 text-slate-500 dark:text-gray-400">
+                  {step === 1 && "Read the rules and confirm you’re ready to continue."}
+                  {step === 2 && "Confirm access to this contest."}
+                  {step === 3 && "Run a quick check before entering."}
+                  {step === 4 && "Review the final details, then start."}
+                </p>
+                <p className="mt-3 truncate text-xs text-slate-400 dark:text-gray-500 lg:hidden">{contestTitle}</p>
+              </div>
+              <button
+                onClick={closeModal}
+                className="rounded-[10px] border border-slate-200 p-2 text-slate-500 transition-colors hover:border-slate-300 hover:text-slate-900 dark:border-[#34363d] dark:text-gray-400 dark:hover:border-[#4a4d55] dark:hover:text-white"
+                aria-label="Close"
+              >
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+
+            <div className="flex-1 overflow-y-auto px-5 py-6 sm:px-8 sm:py-8">
+              <div className="mx-auto flex h-full w-full max-w-2xl flex-col">
+                {step === 1 && (
+                  <div className="space-y-8">
+                    <p className="text-sm leading-7 text-slate-600 dark:text-gray-400">
+                      Please review these conditions before entering <span className="font-medium text-slate-900 dark:text-white">{contestTitle}</span>.
+                    </p>
+
+                    <div className="space-y-5">
+                      {[
+                        "Your contest activity may be monitored for fairness, including focus changes and rule violations.",
+                        "Use only this contest window during the session. Switching tabs or leaving fullscreen can be flagged.",
+                        "By continuing, you confirm the details you submit are yours and you agree to follow the contest rules.",
+                      ].map((item, index) => (
+                        <div key={item} className="flex gap-4 border-b border-slate-200 pb-5 last:border-b-0 last:pb-0 dark:border-[#2f3138]">
+                          <span className="mt-0.5 w-5 shrink-0 text-xs font-semibold tabular-nums text-orange-600 dark:text-orange-400">0{index + 1}</span>
+                          <p className="text-sm leading-7 text-slate-700 dark:text-gray-300">{item}</p>
                         </div>
-                      </div>
-                    ) : (
-                      <div className="text-center py-6">
-                        <User className="w-20 h-20 text-emerald-500 mx-auto mb-6" />
-                        <h3 className="text-2xl font-medium text-gray-200">No Password Required</h3>
-                        <p className="text-lg text-gray-500 mt-4">This contest is open. You can proceed directly to the system checks.</p>
-                      </div>
-                    )}
-                  </div>
-                </div>
-
-                <div className="mt-8 pt-6 border-t border-[#333333] flex justify-between gap-4">
-                  <button
-                    onClick={() => setStep(1)}
-                    className="px-6 py-3 border border-[#333] hover:bg-[#1D1E23] rounded-lg font-semibold transition-colors text-base"
-                  >
-                    Back
-                  </button>
-                  <button
-                    onClick={() => {
-                      if (requiresPassword) {
-                        handleVerifyPassword();
-                      } else {
-                        setInfoConfirmed(true);
-                        setStep(3);
-                      }
-                    }}
-                    disabled={isLoading}
-                    className="bg-orange-600 hover:bg-orange-700 text-white px-8 py-3 rounded-lg font-semibold transition-colors shadow-md shadow-orange-500/20 flex items-center justify-center gap-2 text-base min-w-[160px]"
-                  >
-                    {isLoading && <Loader2 className="w-4 h-4 animate-spin" />}
-                    {requiresPassword ? "Verify & Next" : "Proceed"}
-                  </button>
-                </div>
-              </div>
-            )}
-
-            {/* STEP 3: System Checks */}
-            {step === 3 && (
-              <div className="animate-in slide-in-from-right-8 duration-500">
-                <h2 className="text-3xl font-bold mb-2">System Checks</h2>
-                <p className="text-gray-400 mb-8">We are verifying your environment and network stability.</p>
-
-                <div className="flex flex-col divide-y divide-[#333333] border-y border-[#333333] mb-8">
-                  {/* Extension Check Item */}
-                  <div className="py-5 flex items-center justify-between">
-                    <div className="flex items-center gap-4">
-                      <div className="w-10 h-10 rounded-full bg-[#24262C] flex items-center justify-center">
-                        <Shield className="w-5 h-5 text-gray-400" />
-                      </div>
-                      <div>
-                        <h3 className="font-semibold text-gray-200">Checking Active Extensions</h3>
-                        <p className="text-xs text-gray-500 mt-0.5">Ensuring safe exam environment is established.</p>
-                      </div>
+                      ))}
                     </div>
-                    <div>
-                      {extCheckStatus === "idle" && <span className="text-sm text-gray-500">Waiting...</span>}
-                      {extCheckStatus === "checking" && <Loader2 className="w-6 h-6 text-orange-500 animate-spin" />}
-                      {extCheckStatus === "success" && <CheckCircle2 className="w-6 h-6 text-emerald-500" />}
-                      {extCheckStatus === "error" && <XCircle className="w-6 h-6 text-red-500" />}
-                    </div>
-                  </div>
-
-                  {/* Tab Check Item */}
-                  <div className="py-5 flex items-center justify-between">
-                    <div className="flex items-center gap-4">
-                      <div className="w-10 h-10 rounded-full bg-[#24262C] flex items-center justify-center">
-                        <Monitor className="w-5 h-5 text-gray-400" />
-                      </div>
-                      <div>
-                        <h3 className="font-semibold text-gray-200">Checking Open Tabs</h3>
-                        <p className="text-xs text-gray-500 mt-0.5">Verifying no unauthorized tabs are active.</p>
-                      </div>
-                    </div>
-                    <div>
-                      {tabCheckStatus === "idle" && <span className="text-sm text-gray-500">Waiting...</span>}
-                      {tabCheckStatus === "checking" && <Loader2 className="w-6 h-6 text-orange-500 animate-spin" />}
-                      {tabCheckStatus === "success" && <CheckCircle2 className="w-6 h-6 text-emerald-500" />}
-                      {tabCheckStatus === "error" && <XCircle className="w-6 h-6 text-red-500" />}
-                    </div>
-                  </div>
-
-                  {/* Clipboard Check Item */}
-                  <div className="py-5 flex items-center justify-between">
-                    <div className="flex items-center gap-4">
-                      <div className="w-10 h-10 rounded-full bg-[#24262C] flex items-center justify-center">
-                        <Clipboard className="w-5 h-5 text-gray-400" />
-                      </div>
-                      <div>
-                        <h3 className="font-semibold text-gray-200">Clipboard Access</h3>
-                        <p className="text-xs text-gray-500 mt-0.5">Required to block paste functionality.</p>
-                      </div>
-                    </div>
-                    <div>
-                      {clipboardStatus === "idle" && (
-                        <button
-                          onClick={handleRequestClipboard}
-                          className="px-4 py-2 border border-orange-500/50 text-orange-500 rounded text-xs font-semibold hover:bg-orange-500/10 transition-colors"
-                        >
-                          Grant Access
-                        </button>
-                      )}
-                      {clipboardStatus === "requesting" && <Loader2 className="w-5 h-5 text-orange-500 animate-spin" />}
-                      {clipboardStatus === "granted" && <CheckCircle2 className="w-6 h-6 text-emerald-500" />}
-                      {clipboardStatus === "denied" && <span className="text-xs text-gray-500 font-medium">Denied (Fallback Active)</span>}
-                    </div>
-                  </div>
-                </div>
-
-                {sysCheckError && (
-                  <div className="mb-8 p-4 bg-red-500/10 border border-red-500/20 rounded-xl text-red-400 text-sm flex items-start gap-3">
-                    <AlertTriangle className="w-5 h-5 shrink-0" />
-                    <p>{sysCheckError}</p>
                   </div>
                 )}
 
+                {step === 2 && (
+                  <div className="space-y-6">
+                    <p className="text-sm leading-6 text-slate-600 dark:text-gray-400">
+                      {requiresPassword
+                        ? "This contest is protected. Enter the password shared by your instructor or contest host."
+                        : "No password is required for this contest. You can continue to system checks."}
+                    </p>
 
+                    {requiresPassword ? (
+                      <div className="mx-auto w-full max-w-lg border-t border-slate-200 pt-8 dark:border-[#2f3138]">
+                        <label className="block text-sm font-medium text-slate-900 dark:text-white" htmlFor="contest-password">
+                          Contest password
+                        </label>
+                        <div className="relative mt-3">
+                          <Lock className="pointer-events-none absolute left-4 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400 dark:text-gray-500" />
+                          <input
+                            id="contest-password"
+                            type="password"
+                            value={password}
+                            onChange={(e) => {
+                              setPassword(e.target.value);
+                              if (passwordError) setPasswordError(null);
+                            }}
+                            onKeyDown={(e) => e.key === "Enter" && handleVerifyPassword()}
+                            placeholder="Enter password"
+                            autoFocus
+                            className={cn(
+                              "w-full rounded-[10px] border bg-white py-3.5 pl-11 pr-4 text-sm text-slate-900 outline-none transition placeholder:text-slate-400 dark:bg-[#22242A] dark:text-white dark:placeholder:text-gray-500",
+                              passwordError
+                                ? "border-red-400 focus:border-red-500 focus:ring-2 focus:ring-red-500/15 dark:border-red-500/50"
+                                : "border-slate-300 focus:border-orange-500 focus:ring-2 focus:ring-orange-500/15 dark:border-[#3a3d45] dark:focus:border-orange-500"
+                            )}
+                          />
+                        </div>
+                        {passwordError ? (
+                          <p className="mt-3 text-sm text-red-600 dark:text-red-400">{passwordError}</p>
+                        ) : (
+                          <p className="mt-3 text-xs leading-5 text-slate-500 dark:text-gray-500">Password is checked before your contest session starts.</p>
+                        )}
+                      </div>
+                    ) : (
+                      <div className="mx-auto w-full max-w-lg border-t border-slate-200 pt-8 dark:border-[#2f3138]">
+                        <p className="text-sm font-medium text-emerald-700 dark:text-emerald-400">Open contest</p>
+                        <p className="mt-2 text-sm leading-6 text-slate-600 dark:text-gray-400">No password needed. Continue to the quick system check.</p>
+                      </div>
+                    )}
+                  </div>
+                )}
 
-                <div className="pt-8 border-t border-[#333333] flex gap-4">
-                  <button
-                    onClick={() => setStep(2)}
-                    className="px-6 py-3.5 border border-[#333] hover:bg-[#1D1E23] rounded-lg font-bold transition-colors"
-                  >
-                    Back
-                  </button>
-                  {(tabCheckStatus === "idle" || sysCheckError) && (
-                    <button
-                      onClick={runSystemChecks}
-                      disabled={tabCheckStatus === "checking" || extCheckStatus === "checking"}
-                      className="bg-gray-800 hover:bg-gray-700 text-white px-8 py-3.5 rounded-lg font-bold transition-colors disabled:opacity-50"
-                    >
-                      {sysCheckError ? "Retry Checks" : "Run Checks"}
-                    </button>
-                  )}
-                  {tabCheckStatus === "success" && extCheckStatus === "success" && (
-                    <button
-                      onClick={() => setStep(4)}
-                      disabled={clipboardStatus === "idle"}
-                      className="bg-orange-600 hover:bg-orange-700 text-white px-8 py-3.5 rounded-lg font-bold transition-colors shadow-lg shadow-orange-500/20 disabled:opacity-50 disabled:cursor-not-allowed"
-                    >
-                      Proceed
-                    </button>
-                  )}
-                </div>
-              </div>
-            )}
+                {step === 3 && (
+                  <div className="space-y-6">
+                    <p className="text-sm leading-7 text-slate-600 dark:text-gray-400">
+                      We’ll run a quick check before starting. Keep only this contest tab open.
+                    </p>
 
-            {/* STEP 4: Proctoring Instructions */}
-            {step === 4 && (
-              <div className="animate-in slide-in-from-right-8 duration-500 flex flex-col h-full">
-                <h2 className="text-3xl font-bold mb-2">Final Instructions</h2>
-                <p className="text-gray-400 mb-8">Please read these rules carefully. Non-compliance will result in penalties.</p>
+                    <div className="border-t border-slate-200 dark:border-[#2f3138]">
+                      <div className="flex items-start justify-between gap-6 border-b border-slate-200 py-5 dark:border-[#2f3138]">
+                        <div className="flex items-start gap-4">
+                          <Monitor className="mt-0.5 h-5 w-5 shrink-0 text-slate-500 dark:text-gray-400" />
+                          <div>
+                            <p className="text-sm font-medium text-slate-900 dark:text-white">Other tabs</p>
+                            <p className="mt-1 text-sm leading-6 text-slate-500 dark:text-gray-400">Checks for other open Algo-fox tabs. The extension can also block other browser tabs.</p>
+                          </div>
+                        </div>
+                        <StatusPill status={tabCheckStatus} />
+                      </div>
 
-                <div className="mb-auto">
-                  <ul className="list-disc pl-6 space-y-4 text-gray-300 text-base leading-relaxed">
-                    <li>
-                      <strong>Fullscreen Enforcement:</strong> The exam operates in strict fullscreen mode. Exiting fullscreen at any point will be instantly flagged as a violation.
-                    </li>
-                    <li>
-                      <strong>Tab & Focus Monitoring:</strong> Navigating away from the active tab, opening new windows, or minimizing the browser (Alt+Tab) is strictly prohibited.
-                    </li>
-                    <li>
-                      <strong>Zero Tolerance Policy:</strong> Multiple violations will result in your session being permanently terminated. Please ensure all other applications and notifications are closed.
-                    </li>
-                  </ul>
-                </div>
+                      <div className="flex items-start justify-between gap-6 py-5">
+                        <div className="flex items-start gap-4">
+                          <Clipboard className="mt-0.5 h-5 w-5 shrink-0 text-slate-500 dark:text-gray-400" />
+                          <div>
+                            <p className="text-sm font-medium text-slate-900 dark:text-white">Clipboard permission</p>
+                            <p className="mt-1 text-sm leading-6 text-slate-500 dark:text-gray-400">Optional. Helps copy/paste controls work smoothly.</p>
+                          </div>
+                        </div>
+                        <div className="flex items-center gap-3">
+                          {clipboardStatus === "idle" && (
+                            <button
+                              onClick={handleRequestClipboard}
+                              className="rounded-[10px] border border-slate-300 px-3 py-2 text-xs font-medium text-slate-700 transition-colors hover:border-slate-400 hover:text-slate-900 dark:border-[#3a3d45] dark:text-gray-200 dark:hover:border-[#5a5d66]"
+                            >
+                              Allow
+                            </button>
+                          )}
+                          {clipboardStatus === "requesting" && <Loader2 className="h-4 w-4 animate-spin text-orange-500" />}
+                          {clipboardStatus === "granted" && <span className="text-xs font-medium text-emerald-600 dark:text-emerald-400">Allowed</span>}
+                          {clipboardStatus === "denied" && <span className="text-xs font-medium text-slate-500 dark:text-gray-400">Skipped</span>}
+                        </div>
+                      </div>
+                    </div>
 
-                <div className="pt-8 border-t border-[#333333]">
-                  <label className="flex items-start gap-3 cursor-pointer mb-8 group">
-                    <div className="relative flex items-center shrink-0 mt-0.5">
+                    {sysCheckError && (
+                      <div className="flex items-start gap-3 border-l-2 border-red-400 pl-4 text-sm text-red-700 dark:text-red-300">
+                        <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
+                        <div>
+                          <p className="font-medium">System check failed</p>
+                          <p className="mt-1 leading-6 text-red-600 dark:text-red-300/90">{sysCheckError}</p>
+                        </div>
+                      </div>
+                    )}
+
+                    {tabCheckStatus === "success" && (
+                      <div className="flex items-start gap-3 border-l-2 border-emerald-400 pl-4 text-sm text-emerald-700 dark:text-emerald-300">
+                        <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0" />
+                        <p className="leading-6">Setup looks good. You can continue.</p>
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {step === 4 && (
+                  <div className="space-y-8">
+                    <p className="text-sm leading-7 text-slate-600 dark:text-gray-400">
+                      When you start, the contest opens in a secure session.
+                    </p>
+
+                    <div className="border-t border-slate-200 dark:border-[#2f3138]">
+                      {[
+                        { title: "Stay in fullscreen", body: "Leaving fullscreen or switching focus may be recorded." },
+                        { title: "Keep this tab active", body: "Don’t open other tabs until you finish." },
+                        { title: "Start when ready", body: "You’ll see a short countdown before entering." },
+                      ].map((item) => (
+                        <div key={item.title} className="grid gap-1 border-b border-slate-200 py-4 sm:grid-cols-[180px_minmax(0,1fr)] sm:gap-4 dark:border-[#2f3138]">
+                          <p className="text-sm font-medium text-slate-900 dark:text-white">{item.title}</p>
+                          <p className="text-sm leading-6 text-slate-600 dark:text-gray-400">{item.body}</p>
+                        </div>
+                      ))}
+                    </div>
+
+                    <label className="flex cursor-pointer items-start gap-3 pt-1">
                       <input
                         type="checkbox"
                         checked={finalAgreed}
                         onChange={(e) => setFinalAgreed(e.target.checked)}
-                        className="peer h-6 w-6 appearance-none border-2 border-gray-600 rounded bg-[#24262C] checked:border-orange-500 checked:bg-orange-500 transition-all cursor-pointer group-hover:border-orange-500/50"
+                        className="mt-1 h-4 w-4 rounded-[4px] border-slate-300 text-orange-600 focus:ring-orange-500 dark:border-[#4a4d55] dark:bg-[#22242A]"
                       />
-                      <Check className="pointer-events-none absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 w-4 h-4 text-white opacity-0 peer-checked:opacity-100" />
-                    </div>
-                    <span className="text-base text-gray-300 leading-relaxed font-medium">
-                      I acknowledge all instructions. I confirm that I am in a quiet environment and ready to begin my 30-second setup window.
-                    </span>
-                  </label>
+                      <span className="text-sm leading-6 text-slate-700 dark:text-gray-300">
+                        I’m ready to start and I understand the contest rules.
+                      </span>
+                    </label>
+                  </div>
+                )}
 
-                  <div className="flex gap-4">
-                    <button
-                      onClick={() => setStep(3)}
-                      className="px-6 py-4 border border-[#333] hover:bg-[#1D1E23] rounded-lg font-bold transition-colors"
-                    >
-                      Back
-                    </button>
-                    <button
-                      onClick={handleStartContest}
-                      disabled={!finalAgreed || isLoading}
-                      className="flex-1 bg-gradient-to-r from-orange-600 to-orange-500 text-white px-10 py-4 rounded-lg font-bold text-lg transition-all shadow-xl shadow-orange-500/20 disabled:opacity-40 disabled:cursor-not-allowed flex items-center justify-center gap-3 hover:scale-[1.02]"
-                    >
-                      {isLoading ? (
-                        <>
-                          <Loader2 className="w-6 h-6 animate-spin" /> Preparing...
-                        </>
-                      ) : (
-                        <>
-                          Start Test <ArrowRight className="w-6 h-6" />
-                        </>
-                      )}
-                    </button>
+                <div className="mt-auto flex flex-col-reverse gap-3 border-t border-slate-200 pt-6 dark:border-[#2f3138] sm:flex-row sm:items-center sm:justify-between">
+                  <button
+                    onClick={() => {
+                      if (step === 1) closeModal();
+                      else setStep((s) => (s - 1) as WizardStep);
+                    }}
+                    className="inline-flex items-center justify-center rounded-[10px] border border-slate-300 px-4 py-3 text-sm font-semibold text-slate-700 transition-colors hover:bg-slate-50 dark:border-[#3a3d45] dark:text-gray-200 dark:hover:bg-[#25272C]"
+                  >
+                    {step === 1 ? "Cancel" : "Back"}
+                  </button>
+
+                  <div className="flex flex-col gap-3 sm:flex-row">
+                    {step === 1 && (
+                      <button
+                        onClick={() => setStep(2)}
+                        className="inline-flex items-center justify-center gap-2 rounded-[10px] bg-orange-600 px-5 py-3 text-sm font-semibold text-white transition-colors hover:bg-orange-700"
+                      >
+                        Continue <ArrowRight className="h-4 w-4" />
+                      </button>
+                    )}
+
+                    {step === 2 && (
+                      <button
+                        onClick={() => {
+                          if (requiresPassword) handleVerifyPassword();
+                          else setStep(3);
+                        }}
+                        disabled={isLoading}
+                        className="inline-flex items-center justify-center gap-2 rounded-[10px] bg-orange-600 px-5 py-3 text-sm font-semibold text-white transition-colors hover:bg-orange-700 disabled:cursor-not-allowed disabled:opacity-60"
+                      >
+                        {isLoading && <Loader2 className="h-4 w-4 animate-spin" />}
+                        {requiresPassword ? "Verify & continue" : "Continue"}
+                      </button>
+                    )}
+
+                    {step === 3 && (
+                      <>
+                        {tabCheckStatus !== "success" ? (
+                          <button
+                            onClick={runSystemChecks}
+                            disabled={tabCheckStatus === "checking"}
+                            className="inline-flex items-center justify-center gap-2 rounded-[10px] bg-orange-600 px-5 py-3 text-sm font-semibold text-white transition-colors hover:bg-orange-700 disabled:cursor-not-allowed disabled:opacity-60"
+                          >
+                            {tabCheckStatus === "checking" && <Loader2 className="h-4 w-4 animate-spin" />}
+                            {tabCheckStatus === "error"
+                              ? "Run check again"
+                              : tabCheckStatus === "checking"
+                                ? "Checking..."
+                                : "Run system check"}
+                          </button>
+                        ) : (
+                          <button
+                            onClick={() => setStep(4)}
+                            className="inline-flex items-center justify-center gap-2 rounded-[10px] bg-orange-600 px-5 py-3 text-sm font-semibold text-white transition-colors hover:bg-orange-700"
+                          >
+                            Continue <ArrowRight className="h-4 w-4" />
+                          </button>
+                        )}
+                      </>
+                    )}
+
+                    {step === 4 && (
+                      <button
+                        onClick={handleStartContest}
+                        disabled={!finalAgreed || isLoading}
+                        className="inline-flex items-center justify-center gap-2 rounded-[10px] bg-orange-600 px-5 py-3 text-sm font-semibold text-white transition-colors hover:bg-orange-700 disabled:cursor-not-allowed disabled:opacity-60"
+                      >
+                        {isLoading ? <Loader2 className="h-4 w-4 animate-spin" /> : <ArrowRight className="h-4 w-4" />}
+                        {isLoading ? "Starting..." : "Start contest"}
+                      </button>
+                    )}
                   </div>
                 </div>
               </div>
-            )}
+            </div>
           </div>
         </div>
-
-        {/* End of Main Centered Modal Box */}
       </div>
     </div>
   );
+}
+
+function StatusPill({ status }: { status: CheckStatus }) {
+  if (status === "checking") {
+    return <span className="inline-flex items-center gap-1.5 text-xs font-medium text-orange-600 dark:text-orange-400"><Loader2 className="h-3.5 w-3.5 animate-spin" />Checking</span>;
+  }
+  if (status === "success") {
+    return <span className="inline-flex items-center gap-1.5 text-xs font-medium text-emerald-600 dark:text-emerald-400"><CheckCircle2 className="h-3.5 w-3.5" />Passed</span>;
+  }
+  if (status === "error") {
+    return <span className="inline-flex items-center gap-1.5 text-xs font-medium text-red-600 dark:text-red-400"><XCircle className="h-3.5 w-3.5" />Action needed</span>;
+  }
+  return <span className="text-xs font-medium text-slate-500 dark:text-gray-400">Not checked</span>;
 }

@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useEffect, useMemo, useRef, useCallback } from "react";
+import { useState, useEffect, useMemo, useCallback } from "react";
 import { Clock, ChevronRight, Lock, AlertCircle, Medal, ChevronLeft, X, CheckCircle2, ShieldAlert } from "lucide-react";
 import { toast } from "sonner";
 import Link from "next/link";
@@ -22,26 +22,18 @@ export default function ContestDetails({ contest, user }: ContestDetailsProps) {
     const router = useRouter();
     const [timeLeft, setTimeLeft] = useState<string>("");
     const [currentPage, setCurrentPage] = useState(1);
-    const [showRulesPopup, setShowRulesPopup] = useState(false);
-    const [hasAcceptedRules, setHasAcceptedRules] = useState(contest.hasAcceptedRules || false);
+    const [showRulesPopup, setShowRulesPopup] = useState(
+        !!(contest.hasStarted && !contest.hasEnded && !contest.isFinished)
+    );
+    const [hasAcceptedRules, setHasAcceptedRules] = useState(false);
     const [isSubmittingContest, setIsSubmittingContest] = useState(false);
     const [isSubmittingSection, setIsSubmittingSection] = useState(false);
     const isFinished = contest.isFinished || false;
 
     // Protection State
-    const [sessionId, setSessionId] = useState<string | null>(contest.sessionId || null);
+    const [sessionId, setSessionId] = useState<string | null>(null);
     const [showSectionConfirmModal, setShowSectionConfirmModal] = useState(false);
     const [sectionIdToSubmit, setSectionIdToSubmit] = useState<string | null>(null);
-
-    // DEBUG: Log protection conditions
-    useEffect(() => {
-        console.log('[ContestProtection Debug]', {
-            hasAcceptedRules,
-            sessionId,
-            isFinished,
-            willRenderProtection: hasAcceptedRules && sessionId && !isFinished
-        });
-    }, [hasAcceptedRules, sessionId, isFinished, contest.canManage]);
 
     const [now, setNow] = useState(new Date());
     const startTime = useMemo(() => new Date(contest.startTime), [contest.startTime]);
@@ -110,31 +102,6 @@ export default function ContestDetails({ contest, user }: ContestDetailsProps) {
         }
     };
 
-    const rulesEnforced = useRef(false);
-
-    useEffect(() => {
-        if (isFinished) return;
-        if (contest.canManage) return;
-        if (rulesEnforced.current) return;
-
-        // Use sessionStorage to distinguish between refresh (keeps storage) and new tab/resume (clears storage)
-        const sessionKey = `contest_active_session_${contest.id}`;
-        const activeSession = sessionStorage.getItem(sessionKey);
-
-        if (!activeSession && hasStarted && !hasEnded) {
-            // Force showing rules popup if resuming (not refreshed)
-            setHasAcceptedRules(false);
-            setShowRulesPopup(true);
-            rulesEnforced.current = true;
-        } else if (activeSession) {
-            setHasAcceptedRules(true);
-            if (!sessionId) {
-                setSessionId(activeSession);
-            }
-            rulesEnforced.current = true;
-        }
-    }, [contest.id, hasStarted, hasEnded, isFinished, contest.canManage, sessionId]);
-
     useEffect(() => {
         const timer = setInterval(() => {
             const currentNow = new Date();
@@ -164,12 +131,10 @@ export default function ContestDetails({ contest, user }: ContestDetailsProps) {
     }, [startTime, endTime]);
 
     const handleContestStart = useCallback((newSessionId: string) => {
-        sessionStorage.setItem(`contest_active_session_${contest.id}`, newSessionId);
         setHasAcceptedRules(true);
         setShowRulesPopup(false);
         setSessionId(newSessionId);
-        router.refresh();
-    }, [contest.id, router]);
+    }, []);
 
     const allowedPaths = useMemo(() => [
         `/problems/`,

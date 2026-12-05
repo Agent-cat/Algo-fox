@@ -3,6 +3,7 @@ import { Inter, Plus_Jakarta_Sans, Geist_Mono, Nunito } from "next/font/google";
 import "./globals.css";
 import { Toaster } from "sonner";
 import DevToolsBlocker from "@/components/DevToolsBlocker";
+import TabPresence from "@/components/TabPresence";
 import NetworkStatus from "@/components/NetworkStatus";
 import { ThemeProvider } from "@/components/ThemeProvider";
 import { SessionConflictModal } from "@/components/auth/SessionConflictModal";
@@ -110,6 +111,7 @@ export default function RootLayout({
           }>
             <StreakProvider>
               {/* <NetworkStatus /> */}
+              <TabPresence />
               <DevToolsBlocker />
               <Toaster
                 position="top-right"

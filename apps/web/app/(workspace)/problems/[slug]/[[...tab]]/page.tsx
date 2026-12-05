@@ -161,12 +161,22 @@ async function ProblemContentWithParams({
   let contestData = null;
   if (contestIdx !== -1) {
     const contestResponse = results[contestIdx];
-    if (contestResponse?.success) {
-      if ((contestResponse.contest as any).isFinished) {
-        return redirect(`/contest/${contestId}`);
-      }
-      contestData = contestResponse.contest;
+    if (!contestResponse?.success) {
+      return redirect(`/contest/${contestId}`);
     }
+
+    const contest = contestResponse.contest as any;
+
+    if (
+      contest.isFinished ||
+      !contest.hasStarted ||
+      !contest.hasAcceptedRules ||
+      !contest.sessionId
+    ) {
+      return redirect(`/contest/${contest.slug || contestId}`);
+    }
+
+    contestData = contest;
   }
 
   let isSolved = false;

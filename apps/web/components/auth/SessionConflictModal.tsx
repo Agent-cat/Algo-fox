@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { checkSessionConflict, resolveSessionConflict } from "@/actions/auth";
 import { Dialog as CustomDialog, DialogHeader, DialogTitle, DialogDescription, DialogFooter } from "@algofox/ui";
 import { Button } from "@algofox/ui";
@@ -16,15 +16,31 @@ export function SessionConflictModal() {
   const router = useRouter();
   const { data: session, isPending } = authClient.useSession();
   const hasSession = !isPending && !!session?.user;
+  const forceSignOutRef = useRef(false);
 
   const check = async () => {
     try {
       const result = await checkSessionConflict();
-      if (result.conflict) {
-        setIsOpen(true);
-      } else {
+
+      // This browser's own session was revoked (e.g. someone chose
+      // "Logout Other Session" on another device). Do not let the cached
+      // cookie keep it looking signed in.
+      if (result.currentRevoked) {
+        if (forceSignOutRef.current) return;
+        forceSignOutRef.current = true;
         setIsOpen(false);
+        try {
+          await resolveSessionConflict("LOGOUT_CURRENT");
+        } catch {
+          // Session is already gone; still clear the local cookie below.
+        }
+        toast.error("This account was signed in on another device. You have been logged out.");
+        router.push("/signin");
+        router.refresh();
+        return;
       }
+
+      setIsOpen(result.conflict);
     } catch (e) {
         console.error("Failed to check session conflict", e);
     }
